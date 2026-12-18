@@ -1,0 +1,536 @@
+diff --git a/rlinf/algorithms/losses.py b/rlinf/algorithms/losses.py
+index d1fcdda8..49471397 100644
+--- a/rlinf/algorithms/losses.py
++++ b/rlinf/algorithms/losses.py
+@@ -21,6 +21,14 @@ from rlinf.algorithms.utils import huber_loss
+ from rlinf.utils.utils import masked_mean, masked_mean_ratio
+ 
+ 
++
++def _apply_sample_weight(loss: torch.Tensor, weight: Optional[torch.Tensor]):
++    """Scales the per-sample loss by ``weight`` [bsz] (mean one over the batch)."""
++    if weight is None:
++        return loss
++    return loss * weight.to(loss.dtype).reshape([-1] + [1] * (loss.dim() - 1))
++
++
+ def compute_decoupled_ppo_actor_loss(
+     logprobs: torch.Tensor,
+     old_logprobs: torch.Tensor,
+@@ -119,7 +127,7 @@ def compute_decoupled_ppo_actor_loss(
+ 
+     pg_loss = loss_agg_func(pg_loss * behav_weight, behav_mask, loss_mask_ratio)
+     if critic_warmup:
+-        pg_loss = torch.tensor(0.0, device=pg_loss.device)
++        pg_loss = torch.nan_to_num(pg_loss, nan=0.0, posinf=0.0, neginf=0.0) * 0.0
+ 
+     with torch.no_grad():
+         clip_fraction = (pg_loss1 < pg_loss2).logical_and(
+@@ -264,6 +272,7 @@ def compute_ppo_actor_loss(
+     metric_policy_loss_abs = loss_agg_func(
+         policy_loss.abs(), loss_mask, loss_mask_ratio
+     )
++    policy_loss = _apply_sample_weight(policy_loss, kwargs.get("sample_weight"))
+     policy_loss = loss_agg_func(
+         policy_loss, loss_mask, loss_mask_ratio
+     )  # default max_episode_steps is None
+@@ -277,7 +286,7 @@ def compute_ppo_actor_loss(
+     dual_cliped_ratio = torch.where(dual_clip_mask, ratio, 0)
+ 
+     if critic_warmup:
+-        policy_loss = torch.tensor(0.0, device=policy_loss.device)
++        policy_loss = torch.nan_to_num(policy_loss, nan=0.0, posinf=0.0, neginf=0.0) * 0.0
+ 
+     # Compile metrics for logging
+     loss_mask_for_metrics = loss_mask
+@@ -355,6 +364,7 @@ def compute_ppo_critic_loss(
+         returns - value_pred_clipped, huber_delta
+     )  # [bsz, ] | [bsz, chunk-step]
+     value_loss = torch.max(value_loss_original, value_loss_clipped)
++    value_loss = _apply_sample_weight(value_loss, kwargs.get("sample_weight"))
+     value_loss = loss_agg_func(value_loss, loss_mask, loss_mask_ratio)
+ 
+     value_clip_indicator = (value_pred_clipped - prev_values).abs() > value_clip
+diff --git a/rlinf/data/embodied_io_struct.py b/rlinf/data/embodied_io_struct.py
+index c4fc6396..7b9414fc 100644
+--- a/rlinf/data/embodied_io_struct.py
++++ b/rlinf/data/embodied_io_struct.py
+@@ -118,13 +118,16 @@ class EnvOutput:
+             else None
+         )
+ 
+-        return {
++        observations = {
+             "main_images": image_tensor,  # [N_ENV, H, W, C]
+             "wrist_images": wrist_image_tensor,  # [N_ENV, H, W, C] or [N_ENV, N_IMG, H, W, C]
+             "extra_view_images": extra_view_image_tensor,  # [N_ENV, N_IMG, H, W, C]
+             "states": states,
+             "task_descriptions": task_descriptions,
+         }
++        if "group_key" in obs:
++            observations["group_key"] = obs["group_key"]  # [N_ENV]
++        return observations
+ 
+     @staticmethod
+     def merge_env_outputs(env_outputs: list[dict]) -> dict[str, Any]:
+diff --git a/rlinf/envs/__init__.py b/rlinf/envs/__init__.py
+index 900af78a..1382ddf3 100644
+--- a/rlinf/envs/__init__.py
++++ b/rlinf/envs/__init__.py
+@@ -35,6 +35,7 @@ class SupportedEnvType(Enum):
+     ROBOVERSE = "roboverse"
+     D4RL = "d4rl"
+     POLARIS = "polaris"
++    ROBOLAB = "robolab"
+ 
+ 
+ def get_env_cls(env_type: str, env_cfg=None):
+@@ -143,5 +144,9 @@ def get_env_cls(env_type: str, env_cfg=None):
+         from rlinf.envs.polaris.polaris_env import PolarisEnv
+ 
+         return PolarisEnv
++    elif env_type == SupportedEnvType.ROBOLAB:
++        from hydra.utils import get_class
++
++        return get_class(env_cfg.env_class)
+     else:
+         raise NotImplementedError(f"Environment type {env_type} not implemented")
+diff --git a/rlinf/hybrid_engines/fsdp/fsdp_model_manager.py b/rlinf/hybrid_engines/fsdp/fsdp_model_manager.py
+index 50f1c5e1..8caa6dd4 100644
+--- a/rlinf/hybrid_engines/fsdp/fsdp_model_manager.py
++++ b/rlinf/hybrid_engines/fsdp/fsdp_model_manager.py
+@@ -427,6 +427,18 @@ class FSDPModelManager:
+             model=self.model,
+         )
+ 
++        # Critic warmup: the actor group gets lr 0 and zero gradients, so the
++        # optimizer state and the parameters stay as they are.
++        warmup_lrs = None
++        if 0 < self.optimizer_steps <= self.critic_warmup_steps:
++            warmup_lrs = [group["lr"] for group in self.optimizer.param_groups]
++            for group in self.optimizer.param_groups:
++                if group.get("role") == "actor":
++                    group["lr"] = 0.0
++                    for param in group["params"]:
++                        if param.grad is not None:
++                            param.grad.zero_()
++
+         if not torch.isfinite(torch.as_tensor(grad_norm)):
+             self._logger.warning(
+                 f"[FSDP] Non-finite grad norm {grad_norm} detected. Skipping optimizer step."
+@@ -436,17 +448,10 @@ class FSDPModelManager:
+ 
+         self.grad_scaler.update()
+ 
+-        if self.critic_warmup_steps > 0:
+-            lr_list = [0.0 for _ in self.optimizer.param_groups]
+-            if self.optimizer_steps >= self.critic_warmup_steps:
+-                self.optimizer = self.build_optimizer(model=self.model)
+-                self.critic_warmup_steps = 0
+-                self.lr_scheduler = self.build_lr_scheduler(
+-                    optimizer=self.optimizer,
+-                    optim_config=self._cfg.optim,
+-                )
+-        else:
+-            lr_list = [group["lr"] for group in self.optimizer.param_groups]
++        lr_list = [group["lr"] for group in self.optimizer.param_groups]
++        if warmup_lrs is not None:
++            for group, lr in zip(self.optimizer.param_groups, warmup_lrs):
++                group["lr"] = lr
+ 
+         return grad_norm, lr_list
+ 
+@@ -508,25 +513,12 @@ class FSDPModelManager:
+         params_actor = []
+         params_critic = []
+ 
+-        if enable_critic_warmup:
+-            self._logger.info("[FSDP] Enable critic warmup for value head.")
+-            for name, param in model.named_parameters():
+-                if param.requires_grad:
+-                    self.store_requires_grad_param_name.append(name)
+-                    if "value_head" in name or "model.value_head" in name:
+-                        params_critic.append(param)
+-                        continue
+-                    param.requires_grad = False
+-
+-        else:
+-            for name, param in model.named_parameters():
+-                if name in self.store_requires_grad_param_name:
+-                    param.requires_grad = True
+-                if param.requires_grad:
+-                    if "value_head" in name or "model.value_head" in name:
+-                        params_critic.append(param)
+-                    else:
+-                        params_actor.append(param)
++        for name, param in model.named_parameters():
++            if param.requires_grad:
++                if "value_head" in name:
++                    params_critic.append(param)
++                else:
++                    params_actor.append(param)
+ 
+         param_groups = []
+         if len(params_actor) > 0:
+@@ -535,6 +527,7 @@ class FSDPModelManager:
+                     "params": params_actor,
+                     "lr": self._cfg.optim.lr,
+                     "betas": betas,
++                    "role": "actor",
+                 }
+             )
+         if len(params_critic) > 0:
+@@ -543,6 +536,7 @@ class FSDPModelManager:
+                     "params": params_critic,
+                     "lr": self._cfg.optim.value_lr,
+                     "betas": betas,
++                    "role": "critic",
+                 }
+             )
+ 
+diff --git a/rlinf/models/__init__.py b/rlinf/models/__init__.py
+index 3fcb5adf..558b8135 100644
+--- a/rlinf/models/__init__.py
++++ b/rlinf/models/__init__.py
+@@ -313,6 +313,10 @@ def get_model(cfg: DictConfig):
+                 tag_vlm_subtree(model, False)
+                 tag_vlm_subtree(module_to_lora, True)
+                 model.paligemma_with_expert.paligemma = module_to_lora
++                if cfg.get("openpi", {}).get("freeze_vision", False):
++                    module_to_lora.base_model.model.model.vision_tower.requires_grad_(
++                        False
++                    )
+             else:
+                 model = get_peft_model(model, lora_config)
+         else:
+diff --git a/rlinf/models/embodiment/openpi/__init__.py b/rlinf/models/embodiment/openpi/__init__.py
+index 7b54efc1..e76dd778 100644
+--- a/rlinf/models/embodiment/openpi/__init__.py
++++ b/rlinf/models/embodiment/openpi/__init__.py
+@@ -66,6 +66,8 @@ def get_model(cfg: DictConfig, torch_dtype=None):
+     # train expert only
+     if actor_model_config.train_expert_only:
+         model.freeze_vlm()
++    if actor_model_config.freeze_vision:
++        model.paligemma_with_expert.paligemma.model.vision_tower.requires_grad_(False)
+ 
+     # Load weights from checkpoint if it's a checkpoint directory, otherwise load from safetensors
+     if os.path.exists(full_weights_path):
+@@ -87,7 +89,9 @@ def get_model(cfg: DictConfig, torch_dtype=None):
+             all_state_dict.update(state_dict)
+         model.load_state_dict(all_state_dict, strict=False)
+ 
+-    model.paligemma_with_expert.to_bfloat16_for_selected_params("bfloat16")
++    model.paligemma_with_expert.to_bfloat16_for_selected_params(
++        actor_model_config.param_precision
++    )
+     # fsdp replace
+     # model.paligemma_with_expert.replace_gemma_decoder_layers()
+     # load data stats
+diff --git a/rlinf/models/embodiment/openpi/openpi_action_model.py b/rlinf/models/embodiment/openpi/openpi_action_model.py
+index 91e30b45..22d17cbe 100644
+--- a/rlinf/models/embodiment/openpi/openpi_action_model.py
++++ b/rlinf/models/embodiment/openpi/openpi_action_model.py
+@@ -37,7 +37,12 @@ from rlinf.utils.pytree import register_pytree_dataclasses
+ 
+ 
+ def _to_numpy(x):
+-    return np.asarray(x.detach().cpu()) if torch.is_tensor(x) else x
++    if not torch.is_tensor(x):
++        return x
++    x = x.detach().cpu()
++    if x.dtype == torch.bfloat16:
++        x = x.float()
++    return np.asarray(x)
+ 
+ 
+ @dataclass(frozen=True)
+@@ -101,6 +106,10 @@ class OpenPi0Config(Pi0Config):
+     rlt_image_only: bool = True
+     rlt_use_mask: bool = False
+     state_indices: list[int] | None = None
++    freeze_vision: bool = False  # keep the SigLIP vision tower frozen
++    param_precision: str = "bfloat16"  # dtype of the selected backbone params
++    sde_step_limit: int = 0  # draw the stochastic step from the first k steps
++    train_joint_forward: bool = False  # prefix+suffix in one forward in training
+ 
+ 
+ class OpenPi0ForRLActionPrediction(PI0Pytorch, BasePolicy):
+@@ -130,6 +139,8 @@ class OpenPi0ForRLActionPrediction(PI0Pytorch, BasePolicy):
+             no_split_modules.append("ExploreNoiseNet")
+         if self.config.use_rlt:
+             no_split_modules.append("RLTSelfAttentionLayer")
++        if self.config.freeze_vision:
++            no_split_modules.append("SiglipVisionModel")
+         return no_split_modules
+ 
+     @property
+@@ -986,7 +997,7 @@ class OpenPi0ForRLActionPrediction(PI0Pytorch, BasePolicy):
+ 
+         # add value based on the vlm for pi05, expert for pi0
+         if self.use_vlm_value:
+-            values_vlm = self.get_value_from_vlm(prefix_output)
++            values_vlm = self.get_value_from_vlm(prefix_output, prefix_pad_masks)
+         if self.config.joint_logprob:
+             initial_log_prob = self.get_logprob_norm(
+                 x_t, torch.zeros_like(noise), torch.ones_like(noise)
+@@ -1001,14 +1012,10 @@ class OpenPi0ForRLActionPrediction(PI0Pytorch, BasePolicy):
+             if self.config.joint_logprob or collect_nft_state:
+                 denoise_inds = torch.arange(num_steps)
+             else:
+-                if self.config.ignore_last:
+-                    denoise_inds = torch.tensor(
+-                        [random.randint(0, num_steps - 2)] * num_steps
+-                    )
+-                else:
+-                    denoise_inds = torch.tensor(
+-                        [random.randint(0, num_steps - 1)] * num_steps
+-                    )
++                high = num_steps - 2 if self.config.ignore_last else num_steps - 1
++                if self.config.sde_step_limit > 0:
++                    high = min(high, self.config.sde_step_limit - 1)
++                denoise_inds = torch.tensor([random.randint(0, high)] * num_steps)
+         else:
+             denoise_inds = torch.tensor([-1] * num_steps)
+         denoise_inds = denoise_inds[None].repeat(bsize, 1)
+@@ -1087,12 +1094,15 @@ class OpenPi0ForRLActionPrediction(PI0Pytorch, BasePolicy):
+         sample_method,
+         denoise_steps,
+         compute_values=True,
++        joint_prefix=None,
+     ):
+         """
+         Sample the mean, variance and value of the action at a given timestep.
+         Rollout sample (idx is int) and actor get_log_prob_value (idx is tensor)
+         will load this function. `sample_method` is one of flow_ode/flow_sde/
+-        flow_cps/flow_noise.
++        flow_cps/flow_noise. With ``joint_prefix`` (prefix embeddings, pad masks,
++        attention masks) the velocity comes from a joint prefix+suffix forward,
++        and the prefix output is kept in ``self._joint_prefix_output``.
+         """
+         # expand the shape
+         bsize = state.shape[0]
+@@ -1106,9 +1116,15 @@ class OpenPi0ForRLActionPrediction(PI0Pytorch, BasePolicy):
+         t_input = timesteps[idx]
+         delta = timesteps[idx] - timesteps[idx + 1]
+         # velocity prediction
+-        v_t, suffix_out = self.get_velocity(
+-            state, x_t, t_input, prefix_pad_masks, past_key_values
+-        )
++        if joint_prefix is not None:
++            suffix_out, self._joint_prefix_output = self.get_suffix_out_joint(
++                *joint_prefix, state, x_t, t_input
++            )
++            v_t = self.action_out_proj(suffix_out)
++        else:
++            v_t, suffix_out = self.get_velocity(
++                state, x_t, t_input, prefix_pad_masks, past_key_values
++            )
+         # value prediction
+         if (
+             self.config.add_value_head
+@@ -1200,6 +1216,36 @@ class OpenPi0ForRLActionPrediction(PI0Pytorch, BasePolicy):
+         suffix_out = suffix_out.to(dtype=torch.float32)
+         return suffix_out
+ 
++    def get_suffix_out_joint(
++        self, prefix_embs, prefix_pad_masks, prefix_att_masks, state, x_t, timestep
++    ):
++        """Suffix output of one prefix+suffix forward, with per-layer checkpointing.
++
++        Same attention structure as the cached path: the prefix does not see the
++        suffix, the suffix sees the unpadded prefix and its own block.
++        Returns (suffix_out, prefix_output).
++        """
++        suffix_embs, suffix_pad_masks, suffix_att_masks, adarms_cond = (
++            self.embed_suffix(state, x_t, timestep)
++        )
++        dtype = self.paligemma_with_expert.paligemma.language_model.layers[
++            0
++        ].self_attn.q_proj.weight.dtype
++        pad_masks = torch.cat([prefix_pad_masks, suffix_pad_masks], dim=1)
++        att_masks = torch.cat([prefix_att_masks, suffix_att_masks], dim=1)
++        att_2d_masks = make_att_2d_masks(pad_masks, att_masks)
++        position_ids = torch.cumsum(pad_masks, dim=1) - 1
++        (prefix_output, suffix_out), _ = self.paligemma_with_expert.forward(
++            attention_mask=self._prepare_attention_masks_4d(att_2d_masks),
++            position_ids=position_ids,
++            past_key_values=None,
++            inputs_embeds=[prefix_embs.to(dtype), suffix_embs.to(dtype)],
++            use_cache=False,
++            adarms_cond=[None, adarms_cond],
++        )
++        suffix_out = suffix_out[:, -self.config.action_horizon :]
++        return suffix_out.to(dtype=torch.float32), prefix_output
++
+     def get_velocity(self, state, x_t, timestep, prefix_pad_masks, past_key_values):
+         """Compute velocity prediction v_t and raw suffix_out at a given timestep."""
+         suffix_out = self.get_suffix_out(
+@@ -1270,9 +1316,17 @@ class OpenPi0ForRLActionPrediction(PI0Pytorch, BasePolicy):
+     ):
+         bsize = state.shape[0]
+         batch_indices = torch.arange(bsize)
+-        prefix_output, prefix_pad_masks, past_key_values = self._build_prefix_cache(
+-            images, img_masks, lang_tokens, lang_masks
+-        )
++        joint_prefix = None
++        if self.config.train_joint_forward and not self.config.joint_logprob:
++            prefix_embs, prefix_pad_masks, prefix_att_masks = self.embed_prefix(
++                images, img_masks, lang_tokens, lang_masks
++            )
++            joint_prefix = (prefix_embs, prefix_pad_masks, prefix_att_masks)
++            prefix_output = past_key_values = None
++        else:
++            prefix_output, prefix_pad_masks, past_key_values = (
++                self._build_prefix_cache(images, img_masks, lang_tokens, lang_masks)
++            )
+         chains_log_probs = []
+         chains_values = []
+         chains_entropy = []
+@@ -1303,7 +1357,10 @@ class OpenPi0ForRLActionPrediction(PI0Pytorch, BasePolicy):
+                 self.config.noise_method,
+                 self.config.num_steps,
+                 compute_values,
++                joint_prefix=joint_prefix,
+             )
++            if joint_prefix is not None:
++                prefix_output = self._joint_prefix_output
+             log_probs = self.get_logprob_norm(chains_next, x_t_mean, x_t_std)
+             entropy = self.gaussian_entropy(x_t_std)
+             chains_log_probs.append(log_probs)
+@@ -1311,7 +1368,7 @@ class OpenPi0ForRLActionPrediction(PI0Pytorch, BasePolicy):
+             if not self.use_vlm_value:
+                 chains_values.append(value_t)
+         if self.use_vlm_value:
+-            chains_values.append(self.get_value_from_vlm(prefix_output))
++            chains_values.append(self.get_value_from_vlm(prefix_output, prefix_pad_masks))
+         chains_log_probs = torch.stack(chains_log_probs, dim=1)
+         chains_values = torch.stack(chains_values, dim=1)
+ 
+@@ -1322,7 +1379,7 @@ class OpenPi0ForRLActionPrediction(PI0Pytorch, BasePolicy):
+             chains_entropy = torch.zeros_like(chains_log_probs)
+         return chains_log_probs, chains_values, chains_entropy
+ 
+-    def get_value_from_vlm(self, prefix_output):
++    def get_value_from_vlm(self, prefix_output, prefix_pad_masks):
+         # prefix_output:
+         # pi05: [bs, (256 * 3 + 200) = 968, 2048]
+         # pi0: [bs, (256 * 3 + 48) = 816, 1024]
+@@ -1345,7 +1402,10 @@ class OpenPi0ForRLActionPrediction(PI0Pytorch, BasePolicy):
+         elif self.config.value_vlm_mode == "first_token":
+             prefix_mask = [True] * 1 + [False] * (all_token_length - 1)
+         prefix_out_value = prefix_output[:, prefix_mask, :]
+-        prefix_out_value = prefix_out_value.mean(dim=1, keepdim=False)
++        token_weights = prefix_pad_masks[:, prefix_mask].unsqueeze(-1)
++        token_weights = token_weights.to(prefix_out_value.dtype)
++        prefix_out_value = (prefix_out_value * token_weights).sum(dim=1)
++        prefix_out_value = prefix_out_value / token_weights.sum(dim=1).clamp_min(1.0)
+         prefix_out_value = prefix_out_value.to(dtype=torch.float32)
+         values_vlm = self.value_head(prefix_out_value)[:, 0]
+         return values_vlm
+diff --git a/rlinf/workers/actor/fsdp_actor_worker.py b/rlinf/workers/actor/fsdp_actor_worker.py
+index 38c358d2..e3d191f7 100644
+--- a/rlinf/workers/actor/fsdp_actor_worker.py
++++ b/rlinf/workers/actor/fsdp_actor_worker.py
+@@ -1256,6 +1256,7 @@ class EmbodiedFSDPActor(FSDPModelManager, Worker):
+             "reward_type": self.cfg.algorithm.reward_type,
+             "loss_mask": self.rollout_batch.get("loss_mask", None),
+             "loss_mask_sum": self.rollout_batch.get("loss_mask_sum", None),
++            "normalize_advantages": self.cfg.algorithm.get("normalize_advantages", True),
+         }
+ 
+         advantages_and_returns = calculate_adv_and_returns(**kwargs)
+@@ -1344,6 +1345,16 @@ class EmbodiedFSDPActor(FSDPModelManager, Worker):
+             )
+         return loss
+ 
++    def extra_loss_kwargs(self, micro_batch: dict) -> dict:
++        """Hook for extra keyword arguments of the policy loss."""
++        return {}
++
++    def auxiliary_loss(
++        self, micro_batch: dict, critic_warmup: bool, metrics: dict
++    ) -> Optional[torch.Tensor]:
++        """Hook for a loss added to the policy loss of a micro batch."""
++        return None
++
+     @Worker.timer("run_training")
+     def run_training(self) -> None:
+         """
+@@ -1518,7 +1529,13 @@ class EmbodiedFSDPActor(FSDPModelManager, Worker):
+                     self.cfg.algorithm.clip_log_ratio_max
+                 )
+ 
++        loss_kwargs.update(self.extra_loss_kwargs(micro_batch))
+         loss, metrics_data = policy_loss(**loss_kwargs)
++        aux_loss = self.auxiliary_loss(
++            micro_batch, loss_kwargs["critic_warmup"], metrics_data
++        )
++        if aux_loss is not None:
++            loss = loss + aux_loss
+         entropy_loss = torch.tensor(0.0, device=Worker.torch_platform.current_device())
+         if self.cfg.algorithm.entropy_bonus > 0 and not loss_kwargs["critic_warmup"]:
+             entropy = output_dict["entropy"]
+diff --git a/rlinf/workers/env/env_worker.py b/rlinf/workers/env/env_worker.py
+index 531379c8..5acd4322 100644
+--- a/rlinf/workers/env/env_worker.py
++++ b/rlinf/workers/env/env_worker.py
+@@ -688,6 +688,8 @@ class EnvWorker(Worker):
+         env_output: EnvOutput,
+         bootstrap_values: torch.Tensor | None,
+         reward_model_output: torch.Tensor | None,
++        rollout_result: RolloutResult | None = None,
++        stage_id: int = 0,
+     ) -> torch.Tensor | None:
+         rewards = env_output.rewards
+         if rewards is None:
+@@ -1067,7 +1069,11 @@ class EnvWorker(Worker):
+                         decoupled_mode=self.env_decoupled_mode,
+                     )
+                     rewards = self.compute_bootstrap_rewards(
+-                        env_output, rollout_result.bootstrap_values, reward_model_output
++                        env_output,
++                        rollout_result.bootstrap_values,
++                        reward_model_output,
++                        rollout_result=rollout_result,
++                        stage_id=stage_id,
+                     )
+                     chunk_step_result = ChunkStepResult(
+                         actions=rollout_result.forward_inputs.get("action", None),
+@@ -1182,7 +1188,11 @@ class EnvWorker(Worker):
+                     decoupled_mode=self.env_decoupled_mode,
+                 )
+                 rewards = self.compute_bootstrap_rewards(
+-                    env_output, rollout_result.bootstrap_values, reward_model_output
++                    env_output,
++                    rollout_result.bootstrap_values,
++                    reward_model_output,
++                    rollout_result=rollout_result,
++                    stage_id=stage_id,
+                 )
+                 chunk_step_result = ChunkStepResult(
+                     prev_values=(
+diff --git a/rlinf/workers/rollout/hf/huggingface_worker.py b/rlinf/workers/rollout/hf/huggingface_worker.py
+index e48acefc..891bf389 100644
+--- a/rlinf/workers/rollout/hf/huggingface_worker.py
++++ b/rlinf/workers/rollout/hf/huggingface_worker.py
+@@ -601,6 +601,10 @@ class MultiStepRolloutWorker(Worker):
+             ),
+         )
+ 
++    def bootstrap_forward_inputs(self, result: dict[str, Any]) -> dict[str, Any]:
++        """Forward inputs sent with the observation that follows the rollout window."""
++        return {}
++
+     def get_bootstrap_values(
+         self, final_obs: dict[str, Any] | None
+     ) -> torch.Tensor | None:
+@@ -729,7 +733,7 @@ class MultiStepRolloutWorker(Worker):
+                 forward_inputs=(
+                     result["forward_inputs"]
+                     if self.rlt_feature_model is not None
+-                    else {}
++                    else self.bootstrap_forward_inputs(result)
+                 ),
+             )
+             self.send_to(

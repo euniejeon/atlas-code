@@ -1,0 +1,50 @@
+# Rollouts for fitting Phi: one GPU, the two atomic tasks of the suite side by side
+# (2 environment instances of 24 environments), 61 chunks per episode, no resets.
+defaults:
+  - base
+  - _self_
+  - override hydra/job_logging: stdout
+
+hydra:
+  run:
+    dir: .
+  output_subdir: null
+  searchpath:
+    - file://${oc.env:EMBODIED_PATH}/config/
+
+atlas:
+  run_dir: ${atlas.collect_dir}
+  phi_head: null
+  collect_dir: ???
+  phi_layers: [4, 8, 12]
+  gpus: 0
+  tasks: [0, 1]
+
+runner:
+  only_eval: True
+
+env:
+  eval:
+    env_type: robolab
+    env_class: atlas.envs.robolab.RoboLabEnv
+    total_num_envs: 48
+    auto_reset: False
+    ignore_terminations: True
+    use_rel_reward: False
+    reward_coef: 1.0
+    use_fixed_reset_state_ids: True
+    max_episode_steps: 915
+    max_steps_per_rollout_epoch: 915
+    rollout_epoch: 1
+    seed: 0
+    group_size: 1
+    video_cfg:
+      save_video: False
+      info_on_video: False
+      fps: 15
+      video_base_dir: ${atlas.collect_dir}/video
+    init_params: ${env.train.init_params}
+
+rollout:
+  pipeline_stage_num: 2
+  model: ${actor.model}   # evaluation reads the whole model config from here

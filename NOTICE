@@ -1,0 +1,13 @@
+ATLAS
+Copyright 2026 The ATLAS Authors
+
+third_party/rlinf.patch modifies RLinf (https://github.com/RLinf/RLinf),
+Copyright The RLinf Authors, licensed under the Apache License, Version 2.0.
+
+third_party/robolab.patch modifies RoboLab (https://github.com/NVlabs/RoboLab) and
+adds benchmark tasks derived from it, Copyright NVIDIA Corporation & Affiliates,
+licensed under the Apache License, Version 2.0.
+
+atlas/openpi_configs.py and atlas/envs/image.py follow openpi
+(https://github.com/Physical-Intelligence/openpi), Copyright Physical Intelligence,
+licensed under the Apache License, Version 2.0.

@@ -1,0 +1,1516 @@
+diff --git a/robolab/core/environments/base.py b/robolab/core/environments/base.py
+index 36a10d9..9741bc1 100644
+--- a/robolab/core/environments/base.py
++++ b/robolab/core/environments/base.py
+@@ -8,6 +8,8 @@ environment configurations, including observations, actions, events,
+ rewards, terminations, and the main RobolabDefaultEnvCfg.
+ """
+ 
++import os
++
+ import isaaclab.envs.mdp as mdp
+ from isaaclab.envs import ManagerBasedRLEnvCfg
+ from isaaclab.managers import DatasetExportMode, RecorderManagerBaseCfg
+@@ -81,6 +83,8 @@ def create_recorder_config(
+         dataset_export_dir_path=export_dir,
+         dataset_filename=filename
+     )
++    if os.environ.get("ROBOLAB_HDF5_EXPORT", "1") == "0":
++        config.dataset_export_mode = DatasetExportMode.EXPORT_NONE
+ 
+     # Conditionally add policy observations
+     if include_policy_observations:
+@@ -156,8 +160,8 @@ class RobolabDefaultEnvCfg(ManagerBasedRLEnvCfg):
+         self.viewer.eye = (1.5, 0.0, 1.0)
+         self.viewer.lookat = (0.2, 0.0, 0.0)
+         self.viewer.resolution = (1280, 720)
+-        self.sim.dt = 1 / (60 * 2)
+-        self.sim.render_interval = 8
++        self.sim.dt = 1 / 60
++        self.sim.render_interval = int(os.environ.get("ROBOLAB_RENDER_INTERVAL", "4"))
+         self.scene.env_spacing = 2.0
+         self.sim.use_fabric = True
+ 
+diff --git a/robolab/core/environments/factory.py b/robolab/core/environments/factory.py
+index 7ac5ddd..bd6671e 100644
+--- a/robolab/core/environments/factory.py
++++ b/robolab/core/environments/factory.py
+@@ -123,9 +123,9 @@ class EnvFactory:
+                 lighting_cfg=SphereLightCfg,  # could be a list of lighting configurations
+                 background_cfg=HomeOfficeBackgroundCfg,
+                 contact_gripper=contact_gripper,
+-                dt=1 / (60 * 2),
+-                render_interval=8,
+-                decimation=8,
++                dt=1 / 60,
++                render_interval=4,
++                decimation=4,
+                 seed=1,
+ 
+         Returns:
+@@ -216,9 +216,9 @@ class EnvFactory:
+                 lighting_cfg=SphereLightCfg,  # could be a list of lighting configurations
+                 background_cfg=HomeOfficeBackgroundCfg,
+                 contact_gripper=contact_gripper,
+-                dt=1 / (60 * 2),
+-                render_interval=8,
+-                decimation=8,
++                dt=1 / 60,
++                render_interval=4,
++                decimation=4,
+                 seed=1,
+ 
+         Returns:
+@@ -326,9 +326,9 @@ class EnvFactory:
+                 lighting_cfg=SphereLightCfg, # could be a list of lighting configurations
+                 background_cfg=HomeOfficeBackgroundCfg,
+                 contact_gripper=contact_gripper,
+-                dt=1 / (60 * 2),
+-                render_interval=8,
+-                decimation=8,
++                dt=1 / 60,
++                render_interval=4,
++                decimation=4,
+                 seed=1,
+ 
+         Returns:
+@@ -714,9 +714,9 @@ def create_env_cfg(task: str, task_dir=None, **kwargs) -> type:
+             lighting_cfg=SphereLightCfg,  # could be a list of lighting configurations
+             background_cfg=HomeOfficeBackgroundCfg,
+             contact_gripper=contact_gripper,
+-            dt=1 / (60 * 2),
+-            render_interval=8,
+-            decimation=8,
++            dt=1 / 60,
++            render_interval=4,
++            decimation=4,
+             seed=1,
+ 
+     Returns:
+@@ -771,9 +771,9 @@ def batch_create_env_cfgs(tasks: list[str], task_dir=None, **kwargs) -> dict[str
+             lighting_cfg=SphereLightCfg,  # could be a list of lighting configurations
+             background_cfg=HomeOfficeBackgroundCfg,
+             contact_gripper=contact_gripper,
+-            dt=1 / (60 * 2),
+-            render_interval=8,
+-            decimation=8,
++            dt=1 / 60,
++            render_interval=4,
++            decimation=4,
+             seed=1,
+ 
+     Returns:
+@@ -832,9 +832,9 @@ def auto_discover_and_create_cfgs(task_dir=None, **kwargs) -> dict[str, type]:
+             lighting_cfg=SphereLightCfg,  # could be a list of lighting configurations
+             background_cfg=HomeOfficeBackgroundCfg,
+             contact_gripper=contact_gripper,
+-            dt=1 / (60 * 2),
+-            render_interval=8,
+-            decimation=8,
++            dt=1 / 60,
++            render_interval=4,
++            decimation=4,
+             seed=1,
+ 
+     Returns:
+diff --git a/robolab/core/environments/runtime.py b/robolab/core/environments/runtime.py
+index 94c059c..9ca66a2 100644
+--- a/robolab/core/environments/runtime.py
++++ b/robolab/core/environments/runtime.py
+@@ -128,6 +128,7 @@ def create_env(scene: str | ManagerBasedEnvCfg,
+         events: Event configuration to add to the environment. Can be:
+             - A dict of {event_name: EventTerm} (automatically converted to configclass)
+             - A configclass instance with EventTerm attributes
++            - A callable that takes the environment configuration and returns one of the above
+         instruction_type: Which instruction variant to use when the task defines
+             instruction as a dict (e.g., "default", "vague", "specific"). Ignored
+             when instruction is a plain string. Defaults to "default".
+@@ -173,6 +174,8 @@ def create_env(scene: str | ManagerBasedEnvCfg,
+ 
+             # Merge events into the environment configuration if provided
+             # This preserves existing events (like reset_scene_to_default) while adding new ones
++            if callable(events):
++                events = events(env_cfg)
+             if events is not None:
+                 env_cfg.events = merge_events_cfg(env_cfg.events, events)
+                 if robolab.constants.VERBOSE:
+@@ -206,6 +209,8 @@ def create_env(scene: str | ManagerBasedEnvCfg,
+ 
+         # Merge events into the environment configuration if provided
+         # This preserves existing events (like reset_scene_to_default) while adding new ones
++        if callable(events):
++            events = events(env_cfg)
+         if events is not None:
+             env_cfg.events = merge_events_cfg(env_cfg.events, events)
+             if robolab.constants.VERBOSE:
+diff --git a/robolab/eval/runner.py b/robolab/eval/runner.py
+index 99f6ba7..7167bbc 100644
+--- a/robolab/eval/runner.py
++++ b/robolab/eval/runner.py
+@@ -102,6 +102,7 @@ def add_common_eval_args(parser: argparse.ArgumentParser) -> None:
+     # AppLauncher.add_app_launcher_args() reserves the dest `rendering_mode` on some
+     # versions (e.g. 2.2.0 in the OSMO eval image) and raises if the parser already
+     # defines it. Using a distinct dest avoids that collision regardless of arg order.
++    parser.add_argument("--seed", type=int, default=0, help="Seed of the environment and its events.")
+     parser.add_argument("--rendering-type", "--rendering_type", type=str, default=None,
+                         choices=["performance", "balanced", "quality"],
+                         help=("Realtime renderer quality preset (maps to IsaacLab "
+@@ -202,6 +203,7 @@ def run_evaluation(
+         env, env_cfg = create_env(
+             task_env,
+             device=args.device,
++            seed=args.seed,
+             num_envs=num_envs,
+             instruction_type=args.instruction_type,
+             policy=policy,
+diff --git a/robolab/registrations/droid/auto_env_registrations_jointpos.py b/robolab/registrations/droid/auto_env_registrations_jointpos.py
+index d667afd..5450992 100644
+--- a/robolab/registrations/droid/auto_env_registrations_jointpos.py
++++ b/robolab/registrations/droid/auto_env_registrations_jointpos.py
+@@ -110,9 +110,9 @@ def auto_register_droid_envs(task_dirs=DEFAULT_TASK_SUBFOLDERS, lighting_intensi
+         lighting_cfg=SphereLightCfg,
+         background_cfg=background_cfg,
+         contact_gripper=contact_gripper,
+-        dt=1 / (60 * 2),
+-        render_interval=8,
+-        decimation=8,
++        dt=1 / 60,
++        render_interval=4,
++        decimation=4,
+         seed=1,
+     )
+ 
+diff --git a/robolab/robots/droid.py b/robolab/robots/droid.py
+index 4f6cc58..e35b41c 100644
+--- a/robolab/robots/droid.py
++++ b/robolab/robots/droid.py
+@@ -43,8 +43,8 @@ _WRIST_CAM = TiledCameraCfg(
+     # We spawn our own sensor here with policy-calibrated focal_length 2.8 to match
+     # pi05 / DreamZero training.
+     prim_path="{ENV_REGEX_NS}/robot/Gripper/Robotiq_2F_85/base_link/wrist_cam",
+-    height=720,
+-    width=1280,
++    height=int(os.environ.get("ROBOLAB_CAM_H", "720")),
++    width=int(os.environ.get("ROBOLAB_CAM_W", "1280")),
+     data_types=["rgb"],
+     spawn=sim_utils.PinholeCameraCfg(
+         focal_length=2.8,
+diff --git a/robolab/tasks/benchmark/suite1_banana_in_bin.py b/robolab/tasks/benchmark/suite1_banana_in_bin.py
+new file mode 100644
+index 0000000..a1b1316
+--- /dev/null
++++ b/robolab/tasks/benchmark/suite1_banana_in_bin.py
+@@ -0,0 +1,67 @@
++# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++# SPDX-License-Identifier: Apache-2.0
++"""Suite 1: put the banana in the grey bin."""
++
++from dataclasses import dataclass
++
++import isaaclab.envs.mdp as mdp
++from isaaclab.managers import EventTermCfg as EventTerm
++from isaaclab.managers import TerminationTermCfg as DoneTerm
++from isaaclab.utils import configclass
++
++from robolab.core.events.reset_pose import reset_pose_uniform
++from robolab.core.scenes.utils import import_scene
++from robolab.core.task.conditionals import object_in_container, pick_and_place
++from robolab.core.task.task import Task
++
++
++@configclass
++class Suite1RandomizeInitPose:
++    randomize_init_pose = EventTerm(
++        func=reset_pose_uniform,
++        mode="reset",
++        params={
++            "pose_range": {"x": (-0.05, 0.05), "y": (-0.05, 0.05), "z": (0.0, 0.0)},
++            "velocity_range": {},
++            "asset_cfg": ["banana", "rubiks_cube"],
++            "reset_to_default_otherwise": True,
++            "use_collision_check": True,
++        },
++    )
++
++
++@configclass
++class Suite1BananaInBinTerminations:
++    time_out = DoneTerm(func=mdp.time_out, time_out=True)
++    success = DoneTerm(
++        func=object_in_container,
++        params={
++            "object": "banana",
++            "container": "grey_bin",
++            "gripper_name": "gripper",
++            "require_gripper_detached": True,
++        },
++    )
++
++
++@dataclass
++class Suite1BananaInBinTask(Task):
++    contact_object_list = ["table", "bowl", "rubiks_cube", "banana", "grey_bin", "mug"]
++    scene = import_scene("rubiks_cube_banana_bowl_mug_bin.usda", contact_object_list)
++    terminations = Suite1BananaInBinTerminations
++    events = Suite1RandomizeInitPose
++    instruction = {
++        "default": "Put the banana in the grey bin",
++        "vague": "Put the banana away",
++        "specific": "Pick up the banana and place it inside the grey bin",
++    }
++    episode_length_s: int = 30
++    attributes = ["semantics"]
++    subtasks = [
++        pick_and_place(
++            object=["banana"],
++            container="grey_bin",
++            logical="all",
++            score=1.0,
++        ),
++    ]
+diff --git a/robolab/tasks/benchmark/suite1_banana_then_rubiks_cube.py b/robolab/tasks/benchmark/suite1_banana_then_rubiks_cube.py
+new file mode 100644
+index 0000000..5e7917f
+--- /dev/null
++++ b/robolab/tasks/benchmark/suite1_banana_then_rubiks_cube.py
+@@ -0,0 +1,76 @@
++# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++# SPDX-License-Identifier: Apache-2.0
++"""Suite 1: put the banana in the grey bin, then put the rubiks cube in the grey bin."""
++
++from dataclasses import dataclass
++
++import isaaclab.envs.mdp as mdp
++from isaaclab.managers import EventTermCfg as EventTerm
++from isaaclab.managers import TerminationTermCfg as DoneTerm
++from isaaclab.utils import configclass
++
++from robolab.core.events.reset_pose import reset_pose_uniform
++from robolab.core.scenes.utils import import_scene
++from robolab.core.task.conditionals import (
++    objects_placed_in_container_in_order,
++    pick_and_place,
++)
++from robolab.core.task.task import Task
++
++
++@configclass
++class Suite1RandomizeInitPose:
++    randomize_init_pose = EventTerm(
++        func=reset_pose_uniform,
++        mode="reset",
++        params={
++            "pose_range": {"x": (-0.05, 0.05), "y": (-0.05, 0.05), "z": (0.0, 0.0)},
++            "velocity_range": {},
++            "asset_cfg": ["banana", "rubiks_cube"],
++            "reset_to_default_otherwise": True,
++            "use_collision_check": True,
++        },
++    )
++
++
++@configclass
++class Suite1BananaThenRubiksCubeTerminations:
++    time_out = DoneTerm(func=mdp.time_out, time_out=True)
++    success = DoneTerm(
++        func=objects_placed_in_container_in_order,
++        params={
++            "objects": ["banana", "rubiks_cube"],
++            "container": "grey_bin",
++            "require_gripper_detached": True,
++            "strict": True,
++        },
++    )
++
++
++@dataclass
++class Suite1BananaThenRubiksCubeTask(Task):
++    contact_object_list = ["table", "bowl", "rubiks_cube", "banana", "grey_bin", "mug"]
++    scene = import_scene("rubiks_cube_banana_bowl_mug_bin.usda", contact_object_list)
++    terminations = Suite1BananaThenRubiksCubeTerminations
++    events = Suite1RandomizeInitPose
++    instruction = {
++        "default": "Put the banana in the grey bin, then put the rubiks cube in the grey bin",
++        "vague": "Put the banana away first, then the rubiks cube",
++        "specific": "First pick up the banana and place it inside the grey bin. After that, pick up the rubiks cube and place it inside the grey bin as well",
++    }
++    episode_length_s: int = 60
++    attributes = ["conjunction"]
++    subtasks = [
++        pick_and_place(
++            object=["banana"],
++            container="grey_bin",
++            logical="all",
++            score=1.0,
++        ),
++        pick_and_place(
++            object=["rubiks_cube"],
++            container="grey_bin",
++            logical="all",
++            score=1.0,
++        ),
++    ]
+diff --git a/robolab/tasks/benchmark/suite1_rubiks_cube_in_bin.py b/robolab/tasks/benchmark/suite1_rubiks_cube_in_bin.py
+new file mode 100644
+index 0000000..71dc007
+--- /dev/null
++++ b/robolab/tasks/benchmark/suite1_rubiks_cube_in_bin.py
+@@ -0,0 +1,67 @@
++# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++# SPDX-License-Identifier: Apache-2.0
++"""Suite 1: put the rubiks cube in the grey bin."""
++
++from dataclasses import dataclass
++
++import isaaclab.envs.mdp as mdp
++from isaaclab.managers import EventTermCfg as EventTerm
++from isaaclab.managers import TerminationTermCfg as DoneTerm
++from isaaclab.utils import configclass
++
++from robolab.core.events.reset_pose import reset_pose_uniform
++from robolab.core.scenes.utils import import_scene
++from robolab.core.task.conditionals import object_in_container, pick_and_place
++from robolab.core.task.task import Task
++
++
++@configclass
++class Suite1RandomizeInitPose:
++    randomize_init_pose = EventTerm(
++        func=reset_pose_uniform,
++        mode="reset",
++        params={
++            "pose_range": {"x": (-0.05, 0.05), "y": (-0.05, 0.05), "z": (0.0, 0.0)},
++            "velocity_range": {},
++            "asset_cfg": ["banana", "rubiks_cube"],
++            "reset_to_default_otherwise": True,
++            "use_collision_check": True,
++        },
++    )
++
++
++@configclass
++class Suite1RubiksCubeInBinTerminations:
++    time_out = DoneTerm(func=mdp.time_out, time_out=True)
++    success = DoneTerm(
++        func=object_in_container,
++        params={
++            "object": "rubiks_cube",
++            "container": "grey_bin",
++            "gripper_name": "gripper",
++            "require_gripper_detached": True,
++        },
++    )
++
++
++@dataclass
++class Suite1RubiksCubeInBinTask(Task):
++    contact_object_list = ["table", "bowl", "rubiks_cube", "banana", "grey_bin", "mug"]
++    scene = import_scene("rubiks_cube_banana_bowl_mug_bin.usda", contact_object_list)
++    terminations = Suite1RubiksCubeInBinTerminations
++    events = Suite1RandomizeInitPose
++    instruction = {
++        "default": "Put the rubiks cube in the grey bin",
++        "vague": "Put the rubiks cube away",
++        "specific": "Pick up the rubiks cube and place it inside the grey bin",
++    }
++    episode_length_s: int = 30
++    attributes = ["semantics"]
++    subtasks = [
++        pick_and_place(
++            object=["rubiks_cube"],
++            container="grey_bin",
++            logical="all",
++            score=1.0,
++        ),
++    ]
+diff --git a/robolab/tasks/benchmark/suite1_rubiks_cube_then_banana.py b/robolab/tasks/benchmark/suite1_rubiks_cube_then_banana.py
+new file mode 100644
+index 0000000..68b432a
+--- /dev/null
++++ b/robolab/tasks/benchmark/suite1_rubiks_cube_then_banana.py
+@@ -0,0 +1,76 @@
++# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++# SPDX-License-Identifier: Apache-2.0
++"""Suite 1: put the rubiks cube in the grey bin, then put the banana in the grey bin."""
++
++from dataclasses import dataclass
++
++import isaaclab.envs.mdp as mdp
++from isaaclab.managers import EventTermCfg as EventTerm
++from isaaclab.managers import TerminationTermCfg as DoneTerm
++from isaaclab.utils import configclass
++
++from robolab.core.events.reset_pose import reset_pose_uniform
++from robolab.core.scenes.utils import import_scene
++from robolab.core.task.conditionals import (
++    objects_placed_in_container_in_order,
++    pick_and_place,
++)
++from robolab.core.task.task import Task
++
++
++@configclass
++class Suite1RandomizeInitPose:
++    randomize_init_pose = EventTerm(
++        func=reset_pose_uniform,
++        mode="reset",
++        params={
++            "pose_range": {"x": (-0.05, 0.05), "y": (-0.05, 0.05), "z": (0.0, 0.0)},
++            "velocity_range": {},
++            "asset_cfg": ["banana", "rubiks_cube"],
++            "reset_to_default_otherwise": True,
++            "use_collision_check": True,
++        },
++    )
++
++
++@configclass
++class Suite1RubiksCubeThenBananaTerminations:
++    time_out = DoneTerm(func=mdp.time_out, time_out=True)
++    success = DoneTerm(
++        func=objects_placed_in_container_in_order,
++        params={
++            "objects": ["rubiks_cube", "banana"],
++            "container": "grey_bin",
++            "require_gripper_detached": True,
++            "strict": True,
++        },
++    )
++
++
++@dataclass
++class Suite1RubiksCubeThenBananaTask(Task):
++    contact_object_list = ["table", "bowl", "rubiks_cube", "banana", "grey_bin", "mug"]
++    scene = import_scene("rubiks_cube_banana_bowl_mug_bin.usda", contact_object_list)
++    terminations = Suite1RubiksCubeThenBananaTerminations
++    events = Suite1RandomizeInitPose
++    instruction = {
++        "default": "Put the rubiks cube in the grey bin, then put the banana in the grey bin",
++        "vague": "Put the rubiks cube away first, then the banana",
++        "specific": "First pick up the rubiks cube and place it inside the grey bin. After that, pick up the banana and place it inside the grey bin as well",
++    }
++    episode_length_s: int = 60
++    attributes = ["conjunction"]
++    subtasks = [
++        pick_and_place(
++            object=["rubiks_cube"],
++            container="grey_bin",
++            logical="all",
++            score=1.0,
++        ),
++        pick_and_place(
++            object=["banana"],
++            container="grey_bin",
++            logical="all",
++            score=1.0,
++        ),
++    ]
+diff --git a/robolab/tasks/benchmark/suite2_green_block_in_bin.py b/robolab/tasks/benchmark/suite2_green_block_in_bin.py
+new file mode 100644
+index 0000000..6edddfd
+--- /dev/null
++++ b/robolab/tasks/benchmark/suite2_green_block_in_bin.py
+@@ -0,0 +1,67 @@
++# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++# SPDX-License-Identifier: Apache-2.0
++"""Suite 2: put the green block in the grey bin."""
++
++from dataclasses import dataclass
++
++import isaaclab.envs.mdp as mdp
++from isaaclab.managers import EventTermCfg as EventTerm
++from isaaclab.managers import TerminationTermCfg as DoneTerm
++from isaaclab.utils import configclass
++
++from robolab.core.events.reset_pose import reset_pose_uniform
++from robolab.core.scenes.utils import import_scene
++from robolab.core.task.conditionals import object_in_container, pick_and_place
++from robolab.core.task.task import Task
++
++
++@configclass
++class Suite2RandomizeInitPose:
++    randomize_init_pose = EventTerm(
++        func=reset_pose_uniform,
++        mode="reset",
++        params={
++            "pose_range": {"x": (-0.04, 0.04), "y": (-0.04, 0.04), "z": (0.0, 0.0)},
++            "velocity_range": {},
++            "asset_cfg": ["red_block", "green_block"],
++            "reset_to_default_otherwise": True,
++            "use_collision_check": True,
++        },
++    )
++
++
++@configclass
++class Suite2GreenBlockInBinTerminations:
++    time_out = DoneTerm(func=mdp.time_out, time_out=True)
++    success = DoneTerm(
++        func=object_in_container,
++        params={
++            "object": "green_block",
++            "container": "grey_bin",
++            "gripper_name": "gripper",
++            "require_gripper_detached": True,
++        },
++    )
++
++
++@dataclass
++class Suite2GreenBlockInBinTask(Task):
++    contact_object_list = ["table", "rubiks_cube", "rubiks_cube_1", "rubiks_cube_2", "grey_bin", "lizard_figurine", "birdhouse", "yellow_block", "red_block", "green_block", "blue_block", "lizard_figurine_01"]
++    scene = import_scene("toys_cleanup.usda", contact_object_list)
++    terminations = Suite2GreenBlockInBinTerminations
++    events = Suite2RandomizeInitPose
++    instruction = {
++        "default": "Put the green block in the grey bin",
++        "vague": "Put the green block away",
++        "specific": "Pick up the green block and place it inside the grey bin",
++    }
++    episode_length_s: int = 30
++    attributes = ["semantics"]
++    subtasks = [
++        pick_and_place(
++            object=["green_block"],
++            container="grey_bin",
++            logical="all",
++            score=1.0,
++        ),
++    ]
+diff --git a/robolab/tasks/benchmark/suite2_green_block_then_red_block.py b/robolab/tasks/benchmark/suite2_green_block_then_red_block.py
+new file mode 100644
+index 0000000..f0653d9
+--- /dev/null
++++ b/robolab/tasks/benchmark/suite2_green_block_then_red_block.py
+@@ -0,0 +1,76 @@
++# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++# SPDX-License-Identifier: Apache-2.0
++"""Suite 2: put the green block in the grey bin, then put the red block in the grey bin."""
++
++from dataclasses import dataclass
++
++import isaaclab.envs.mdp as mdp
++from isaaclab.managers import EventTermCfg as EventTerm
++from isaaclab.managers import TerminationTermCfg as DoneTerm
++from isaaclab.utils import configclass
++
++from robolab.core.events.reset_pose import reset_pose_uniform
++from robolab.core.scenes.utils import import_scene
++from robolab.core.task.conditionals import (
++    objects_placed_in_container_in_order,
++    pick_and_place,
++)
++from robolab.core.task.task import Task
++
++
++@configclass
++class Suite2RandomizeInitPose:
++    randomize_init_pose = EventTerm(
++        func=reset_pose_uniform,
++        mode="reset",
++        params={
++            "pose_range": {"x": (-0.04, 0.04), "y": (-0.04, 0.04), "z": (0.0, 0.0)},
++            "velocity_range": {},
++            "asset_cfg": ["red_block", "green_block"],
++            "reset_to_default_otherwise": True,
++            "use_collision_check": True,
++        },
++    )
++
++
++@configclass
++class Suite2GreenBlockThenRedBlockTerminations:
++    time_out = DoneTerm(func=mdp.time_out, time_out=True)
++    success = DoneTerm(
++        func=objects_placed_in_container_in_order,
++        params={
++            "objects": ["green_block", "red_block"],
++            "container": "grey_bin",
++            "require_gripper_detached": True,
++            "strict": True,
++        },
++    )
++
++
++@dataclass
++class Suite2GreenBlockThenRedBlockTask(Task):
++    contact_object_list = ["table", "rubiks_cube", "rubiks_cube_1", "rubiks_cube_2", "grey_bin", "lizard_figurine", "birdhouse", "yellow_block", "red_block", "green_block", "blue_block", "lizard_figurine_01"]
++    scene = import_scene("toys_cleanup.usda", contact_object_list)
++    terminations = Suite2GreenBlockThenRedBlockTerminations
++    events = Suite2RandomizeInitPose
++    instruction = {
++        "default": "Put the green block in the grey bin, then put the red block in the grey bin",
++        "vague": "Put the green block away first, then the red block",
++        "specific": "First pick up the green block and place it inside the grey bin. After that, pick up the red block and place it inside the grey bin as well",
++    }
++    episode_length_s: int = 60
++    attributes = ["conjunction"]
++    subtasks = [
++        pick_and_place(
++            object=["green_block"],
++            container="grey_bin",
++            logical="all",
++            score=1.0,
++        ),
++        pick_and_place(
++            object=["red_block"],
++            container="grey_bin",
++            logical="all",
++            score=1.0,
++        ),
++    ]
+diff --git a/robolab/tasks/benchmark/suite2_red_block_in_bin.py b/robolab/tasks/benchmark/suite2_red_block_in_bin.py
+new file mode 100644
+index 0000000..ba08d46
+--- /dev/null
++++ b/robolab/tasks/benchmark/suite2_red_block_in_bin.py
+@@ -0,0 +1,67 @@
++# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++# SPDX-License-Identifier: Apache-2.0
++"""Suite 2: put the red block in the grey bin."""
++
++from dataclasses import dataclass
++
++import isaaclab.envs.mdp as mdp
++from isaaclab.managers import EventTermCfg as EventTerm
++from isaaclab.managers import TerminationTermCfg as DoneTerm
++from isaaclab.utils import configclass
++
++from robolab.core.events.reset_pose import reset_pose_uniform
++from robolab.core.scenes.utils import import_scene
++from robolab.core.task.conditionals import object_in_container, pick_and_place
++from robolab.core.task.task import Task
++
++
++@configclass
++class Suite2RandomizeInitPose:
++    randomize_init_pose = EventTerm(
++        func=reset_pose_uniform,
++        mode="reset",
++        params={
++            "pose_range": {"x": (-0.04, 0.04), "y": (-0.04, 0.04), "z": (0.0, 0.0)},
++            "velocity_range": {},
++            "asset_cfg": ["red_block", "green_block"],
++            "reset_to_default_otherwise": True,
++            "use_collision_check": True,
++        },
++    )
++
++
++@configclass
++class Suite2RedBlockInBinTerminations:
++    time_out = DoneTerm(func=mdp.time_out, time_out=True)
++    success = DoneTerm(
++        func=object_in_container,
++        params={
++            "object": "red_block",
++            "container": "grey_bin",
++            "gripper_name": "gripper",
++            "require_gripper_detached": True,
++        },
++    )
++
++
++@dataclass
++class Suite2RedBlockInBinTask(Task):
++    contact_object_list = ["table", "rubiks_cube", "rubiks_cube_1", "rubiks_cube_2", "grey_bin", "lizard_figurine", "birdhouse", "yellow_block", "red_block", "green_block", "blue_block", "lizard_figurine_01"]
++    scene = import_scene("toys_cleanup.usda", contact_object_list)
++    terminations = Suite2RedBlockInBinTerminations
++    events = Suite2RandomizeInitPose
++    instruction = {
++        "default": "Put the red block in the grey bin",
++        "vague": "Put the red block away",
++        "specific": "Pick up the red block and place it inside the grey bin",
++    }
++    episode_length_s: int = 30
++    attributes = ["semantics"]
++    subtasks = [
++        pick_and_place(
++            object=["red_block"],
++            container="grey_bin",
++            logical="all",
++            score=1.0,
++        ),
++    ]
+diff --git a/robolab/tasks/benchmark/suite2_red_block_then_green_block.py b/robolab/tasks/benchmark/suite2_red_block_then_green_block.py
+new file mode 100644
+index 0000000..83067df
+--- /dev/null
++++ b/robolab/tasks/benchmark/suite2_red_block_then_green_block.py
+@@ -0,0 +1,76 @@
++# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++# SPDX-License-Identifier: Apache-2.0
++"""Suite 2: put the red block in the grey bin, then put the green block in the grey bin."""
++
++from dataclasses import dataclass
++
++import isaaclab.envs.mdp as mdp
++from isaaclab.managers import EventTermCfg as EventTerm
++from isaaclab.managers import TerminationTermCfg as DoneTerm
++from isaaclab.utils import configclass
++
++from robolab.core.events.reset_pose import reset_pose_uniform
++from robolab.core.scenes.utils import import_scene
++from robolab.core.task.conditionals import (
++    objects_placed_in_container_in_order,
++    pick_and_place,
++)
++from robolab.core.task.task import Task
++
++
++@configclass
++class Suite2RandomizeInitPose:
++    randomize_init_pose = EventTerm(
++        func=reset_pose_uniform,
++        mode="reset",
++        params={
++            "pose_range": {"x": (-0.04, 0.04), "y": (-0.04, 0.04), "z": (0.0, 0.0)},
++            "velocity_range": {},
++            "asset_cfg": ["red_block", "green_block"],
++            "reset_to_default_otherwise": True,
++            "use_collision_check": True,
++        },
++    )
++
++
++@configclass
++class Suite2RedBlockThenGreenBlockTerminations:
++    time_out = DoneTerm(func=mdp.time_out, time_out=True)
++    success = DoneTerm(
++        func=objects_placed_in_container_in_order,
++        params={
++            "objects": ["red_block", "green_block"],
++            "container": "grey_bin",
++            "require_gripper_detached": True,
++            "strict": True,
++        },
++    )
++
++
++@dataclass
++class Suite2RedBlockThenGreenBlockTask(Task):
++    contact_object_list = ["table", "rubiks_cube", "rubiks_cube_1", "rubiks_cube_2", "grey_bin", "lizard_figurine", "birdhouse", "yellow_block", "red_block", "green_block", "blue_block", "lizard_figurine_01"]
++    scene = import_scene("toys_cleanup.usda", contact_object_list)
++    terminations = Suite2RedBlockThenGreenBlockTerminations
++    events = Suite2RandomizeInitPose
++    instruction = {
++        "default": "Put the red block in the grey bin, then put the green block in the grey bin",
++        "vague": "Put the red block away first, then the green block",
++        "specific": "First pick up the red block and place it inside the grey bin. After that, pick up the green block and place it inside the grey bin as well",
++    }
++    episode_length_s: int = 60
++    attributes = ["conjunction"]
++    subtasks = [
++        pick_and_place(
++            object=["red_block"],
++            container="grey_bin",
++            logical="all",
++            score=1.0,
++        ),
++        pick_and_place(
++            object=["green_block"],
++            container="grey_bin",
++            logical="all",
++            score=1.0,
++        ),
++    ]
+diff --git a/robolab/tasks/benchmark/suite3_banana_in_bin.py b/robolab/tasks/benchmark/suite3_banana_in_bin.py
+new file mode 100644
+index 0000000..c9e92e7
+--- /dev/null
++++ b/robolab/tasks/benchmark/suite3_banana_in_bin.py
+@@ -0,0 +1,67 @@
++# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++# SPDX-License-Identifier: Apache-2.0
++"""Suite 3: put the banana in the grey bin."""
++
++from dataclasses import dataclass
++
++import isaaclab.envs.mdp as mdp
++from isaaclab.managers import EventTermCfg as EventTerm
++from isaaclab.managers import TerminationTermCfg as DoneTerm
++from isaaclab.utils import configclass
++
++from robolab.core.events.reset_pose import reset_pose_uniform
++from robolab.core.scenes.utils import import_scene
++from robolab.core.task.conditionals import object_in_container, pick_and_place
++from robolab.core.task.task import Task
++
++
++@configclass
++class Suite3RandomizeInitPose:
++    randomize_init_pose = EventTerm(
++        func=reset_pose_uniform,
++        mode="reset",
++        params={
++            "pose_range": {"x": (-0.1, 0.1), "y": (-0.1, 0.1), "z": (0.0, 0.0)},
++            "velocity_range": {},
++            "asset_cfg": ["mug", "banana"],
++            "reset_to_default_otherwise": True,
++            "use_collision_check": True,
++        },
++    )
++
++
++@configclass
++class Suite3BananaInBinTerminations:
++    time_out = DoneTerm(func=mdp.time_out, time_out=True)
++    success = DoneTerm(
++        func=object_in_container,
++        params={
++            "object": "banana",
++            "container": "grey_bin",
++            "gripper_name": "gripper",
++            "require_gripper_detached": True,
++        },
++    )
++
++
++@dataclass
++class Suite3BananaInBinTask(Task):
++    contact_object_list = ["table", "bowl", "ketchup_bottle", "grey_bin", "mug", "rubiks_cube_middle", "rubiks_cube_top", "rubiks_cube_bottom", "banana"]
++    scene = import_scene("mug_banana_ketchup_bowl_rubiks3_bin.usda", contact_object_list)
++    terminations = Suite3BananaInBinTerminations
++    events = Suite3RandomizeInitPose
++    instruction = {
++        "default": "Put the banana in the grey bin",
++        "vague": "Put the banana away",
++        "specific": "Pick up the banana and place it inside the grey bin",
++    }
++    episode_length_s: int = 30
++    attributes = ["semantics"]
++    subtasks = [
++        pick_and_place(
++            object=["banana"],
++            container="grey_bin",
++            logical="all",
++            score=1.0,
++        ),
++    ]
+diff --git a/robolab/tasks/benchmark/suite3_banana_then_mug.py b/robolab/tasks/benchmark/suite3_banana_then_mug.py
+new file mode 100644
+index 0000000..79c88eb
+--- /dev/null
++++ b/robolab/tasks/benchmark/suite3_banana_then_mug.py
+@@ -0,0 +1,76 @@
++# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++# SPDX-License-Identifier: Apache-2.0
++"""Suite 3: put the banana in the grey bin, then put the mug in the grey bin."""
++
++from dataclasses import dataclass
++
++import isaaclab.envs.mdp as mdp
++from isaaclab.managers import EventTermCfg as EventTerm
++from isaaclab.managers import TerminationTermCfg as DoneTerm
++from isaaclab.utils import configclass
++
++from robolab.core.events.reset_pose import reset_pose_uniform
++from robolab.core.scenes.utils import import_scene
++from robolab.core.task.conditionals import (
++    objects_placed_in_container_in_order,
++    pick_and_place,
++)
++from robolab.core.task.task import Task
++
++
++@configclass
++class Suite3RandomizeInitPose:
++    randomize_init_pose = EventTerm(
++        func=reset_pose_uniform,
++        mode="reset",
++        params={
++            "pose_range": {"x": (-0.1, 0.1), "y": (-0.1, 0.1), "z": (0.0, 0.0)},
++            "velocity_range": {},
++            "asset_cfg": ["mug", "banana"],
++            "reset_to_default_otherwise": True,
++            "use_collision_check": True,
++        },
++    )
++
++
++@configclass
++class Suite3BananaThenMugTerminations:
++    time_out = DoneTerm(func=mdp.time_out, time_out=True)
++    success = DoneTerm(
++        func=objects_placed_in_container_in_order,
++        params={
++            "objects": ["banana", "mug"],
++            "container": "grey_bin",
++            "require_gripper_detached": True,
++            "strict": True,
++        },
++    )
++
++
++@dataclass
++class Suite3BananaThenMugTask(Task):
++    contact_object_list = ["table", "bowl", "ketchup_bottle", "grey_bin", "mug", "rubiks_cube_middle", "rubiks_cube_top", "rubiks_cube_bottom", "banana"]
++    scene = import_scene("mug_banana_ketchup_bowl_rubiks3_bin.usda", contact_object_list)
++    terminations = Suite3BananaThenMugTerminations
++    events = Suite3RandomizeInitPose
++    instruction = {
++        "default": "Put the banana in the grey bin, then put the mug in the grey bin",
++        "vague": "Put the banana away first, then the mug",
++        "specific": "First pick up the banana and place it inside the grey bin. After that, pick up the mug and place it inside the grey bin as well",
++    }
++    episode_length_s: int = 60
++    attributes = ["conjunction"]
++    subtasks = [
++        pick_and_place(
++            object=["banana"],
++            container="grey_bin",
++            logical="all",
++            score=1.0,
++        ),
++        pick_and_place(
++            object=["mug"],
++            container="grey_bin",
++            logical="all",
++            score=1.0,
++        ),
++    ]
+diff --git a/robolab/tasks/benchmark/suite3_mug_in_bin.py b/robolab/tasks/benchmark/suite3_mug_in_bin.py
+new file mode 100644
+index 0000000..b45fdc2
+--- /dev/null
++++ b/robolab/tasks/benchmark/suite3_mug_in_bin.py
+@@ -0,0 +1,67 @@
++# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++# SPDX-License-Identifier: Apache-2.0
++"""Suite 3: put the mug in the grey bin."""
++
++from dataclasses import dataclass
++
++import isaaclab.envs.mdp as mdp
++from isaaclab.managers import EventTermCfg as EventTerm
++from isaaclab.managers import TerminationTermCfg as DoneTerm
++from isaaclab.utils import configclass
++
++from robolab.core.events.reset_pose import reset_pose_uniform
++from robolab.core.scenes.utils import import_scene
++from robolab.core.task.conditionals import object_in_container, pick_and_place
++from robolab.core.task.task import Task
++
++
++@configclass
++class Suite3RandomizeInitPose:
++    randomize_init_pose = EventTerm(
++        func=reset_pose_uniform,
++        mode="reset",
++        params={
++            "pose_range": {"x": (-0.1, 0.1), "y": (-0.1, 0.1), "z": (0.0, 0.0)},
++            "velocity_range": {},
++            "asset_cfg": ["mug", "banana"],
++            "reset_to_default_otherwise": True,
++            "use_collision_check": True,
++        },
++    )
++
++
++@configclass
++class Suite3MugInBinTerminations:
++    time_out = DoneTerm(func=mdp.time_out, time_out=True)
++    success = DoneTerm(
++        func=object_in_container,
++        params={
++            "object": "mug",
++            "container": "grey_bin",
++            "gripper_name": "gripper",
++            "require_gripper_detached": True,
++        },
++    )
++
++
++@dataclass
++class Suite3MugInBinTask(Task):
++    contact_object_list = ["table", "bowl", "ketchup_bottle", "grey_bin", "mug", "rubiks_cube_middle", "rubiks_cube_top", "rubiks_cube_bottom", "banana"]
++    scene = import_scene("mug_banana_ketchup_bowl_rubiks3_bin.usda", contact_object_list)
++    terminations = Suite3MugInBinTerminations
++    events = Suite3RandomizeInitPose
++    instruction = {
++        "default": "Put the mug in the grey bin",
++        "vague": "Put the mug away",
++        "specific": "Pick up the mug and place it inside the grey bin",
++    }
++    episode_length_s: int = 30
++    attributes = ["semantics"]
++    subtasks = [
++        pick_and_place(
++            object=["mug"],
++            container="grey_bin",
++            logical="all",
++            score=1.0,
++        ),
++    ]
+diff --git a/robolab/tasks/benchmark/suite3_mug_then_banana.py b/robolab/tasks/benchmark/suite3_mug_then_banana.py
+new file mode 100644
+index 0000000..2bde27f
+--- /dev/null
++++ b/robolab/tasks/benchmark/suite3_mug_then_banana.py
+@@ -0,0 +1,76 @@
++# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++# SPDX-License-Identifier: Apache-2.0
++"""Suite 3: put the mug in the grey bin, then put the banana in the grey bin."""
++
++from dataclasses import dataclass
++
++import isaaclab.envs.mdp as mdp
++from isaaclab.managers import EventTermCfg as EventTerm
++from isaaclab.managers import TerminationTermCfg as DoneTerm
++from isaaclab.utils import configclass
++
++from robolab.core.events.reset_pose import reset_pose_uniform
++from robolab.core.scenes.utils import import_scene
++from robolab.core.task.conditionals import (
++    objects_placed_in_container_in_order,
++    pick_and_place,
++)
++from robolab.core.task.task import Task
++
++
++@configclass
++class Suite3RandomizeInitPose:
++    randomize_init_pose = EventTerm(
++        func=reset_pose_uniform,
++        mode="reset",
++        params={
++            "pose_range": {"x": (-0.1, 0.1), "y": (-0.1, 0.1), "z": (0.0, 0.0)},
++            "velocity_range": {},
++            "asset_cfg": ["mug", "banana"],
++            "reset_to_default_otherwise": True,
++            "use_collision_check": True,
++        },
++    )
++
++
++@configclass
++class Suite3MugThenBananaTerminations:
++    time_out = DoneTerm(func=mdp.time_out, time_out=True)
++    success = DoneTerm(
++        func=objects_placed_in_container_in_order,
++        params={
++            "objects": ["mug", "banana"],
++            "container": "grey_bin",
++            "require_gripper_detached": True,
++            "strict": True,
++        },
++    )
++
++
++@dataclass
++class Suite3MugThenBananaTask(Task):
++    contact_object_list = ["table", "bowl", "ketchup_bottle", "grey_bin", "mug", "rubiks_cube_middle", "rubiks_cube_top", "rubiks_cube_bottom", "banana"]
++    scene = import_scene("mug_banana_ketchup_bowl_rubiks3_bin.usda", contact_object_list)
++    terminations = Suite3MugThenBananaTerminations
++    events = Suite3RandomizeInitPose
++    instruction = {
++        "default": "Put the mug in the grey bin, then put the banana in the grey bin",
++        "vague": "Put the mug away first, then the banana",
++        "specific": "First pick up the mug and place it inside the grey bin. After that, pick up the banana and place it inside the grey bin as well",
++    }
++    episode_length_s: int = 60
++    attributes = ["conjunction"]
++    subtasks = [
++        pick_and_place(
++            object=["mug"],
++            container="grey_bin",
++            logical="all",
++            score=1.0,
++        ),
++        pick_and_place(
++            object=["banana"],
++            container="grey_bin",
++            logical="all",
++            score=1.0,
++        ),
++    ]
+diff --git a/robolab/tasks/benchmark/suite4_red_block_in_bin.py b/robolab/tasks/benchmark/suite4_red_block_in_bin.py
+new file mode 100644
+index 0000000..71ecdb4
+--- /dev/null
++++ b/robolab/tasks/benchmark/suite4_red_block_in_bin.py
+@@ -0,0 +1,67 @@
++# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++# SPDX-License-Identifier: Apache-2.0
++"""Suite 4: put the red block in the grey bin."""
++
++from dataclasses import dataclass
++
++import isaaclab.envs.mdp as mdp
++from isaaclab.managers import EventTermCfg as EventTerm
++from isaaclab.managers import TerminationTermCfg as DoneTerm
++from isaaclab.utils import configclass
++
++from robolab.core.events.reset_pose import reset_pose_uniform
++from robolab.core.scenes.utils import import_scene
++from robolab.core.task.conditionals import object_in_container, pick_and_place
++from robolab.core.task.task import Task
++
++
++@configclass
++class Suite4RandomizeInitPose:
++    randomize_init_pose = EventTerm(
++        func=reset_pose_uniform,
++        mode="reset",
++        params={
++            "pose_range": {"x": (-0.1, 0.1), "y": (-0.1, 0.1), "z": (0.0, 0.0)},
++            "velocity_range": {},
++            "asset_cfg": ["red_block", "yellow_block"],
++            "reset_to_default_otherwise": True,
++            "use_collision_check": True,
++        },
++    )
++
++
++@configclass
++class Suite4RedBlockInBinTerminations:
++    time_out = DoneTerm(func=mdp.time_out, time_out=True)
++    success = DoneTerm(
++        func=object_in_container,
++        params={
++            "object": "red_block",
++            "container": "grey_bin",
++            "gripper_name": "gripper",
++            "require_gripper_detached": True,
++        },
++    )
++
++
++@dataclass
++class Suite4RedBlockInBinTask(Task):
++    contact_object_list = ["table", "rubiks_cube", "rubiks_cube_1", "rubiks_cube_2", "grey_bin", "lizard_figurine", "birdhouse", "yellow_block", "red_block", "green_block", "blue_block", "lizard_figurine_01"]
++    scene = import_scene("toys_cleanup.usda", contact_object_list)
++    terminations = Suite4RedBlockInBinTerminations
++    events = Suite4RandomizeInitPose
++    instruction = {
++        "default": "Put the red block in the grey bin",
++        "vague": "Put the red block away",
++        "specific": "Pick up the red block and place it inside the grey bin",
++    }
++    episode_length_s: int = 30
++    attributes = ["semantics"]
++    subtasks = [
++        pick_and_place(
++            object=["red_block"],
++            container="grey_bin",
++            logical="all",
++            score=1.0,
++        ),
++    ]
+diff --git a/robolab/tasks/benchmark/suite4_red_block_then_yellow_block.py b/robolab/tasks/benchmark/suite4_red_block_then_yellow_block.py
+new file mode 100644
+index 0000000..659f516
+--- /dev/null
++++ b/robolab/tasks/benchmark/suite4_red_block_then_yellow_block.py
+@@ -0,0 +1,76 @@
++# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++# SPDX-License-Identifier: Apache-2.0
++"""Suite 4: put the red block in the grey bin, then put the yellow block in the grey bin."""
++
++from dataclasses import dataclass
++
++import isaaclab.envs.mdp as mdp
++from isaaclab.managers import EventTermCfg as EventTerm
++from isaaclab.managers import TerminationTermCfg as DoneTerm
++from isaaclab.utils import configclass
++
++from robolab.core.events.reset_pose import reset_pose_uniform
++from robolab.core.scenes.utils import import_scene
++from robolab.core.task.conditionals import (
++    objects_placed_in_container_in_order,
++    pick_and_place,
++)
++from robolab.core.task.task import Task
++
++
++@configclass
++class Suite4RandomizeInitPose:
++    randomize_init_pose = EventTerm(
++        func=reset_pose_uniform,
++        mode="reset",
++        params={
++            "pose_range": {"x": (-0.1, 0.1), "y": (-0.1, 0.1), "z": (0.0, 0.0)},
++            "velocity_range": {},
++            "asset_cfg": ["red_block", "yellow_block"],
++            "reset_to_default_otherwise": True,
++            "use_collision_check": True,
++        },
++    )
++
++
++@configclass
++class Suite4RedBlockThenYellowBlockTerminations:
++    time_out = DoneTerm(func=mdp.time_out, time_out=True)
++    success = DoneTerm(
++        func=objects_placed_in_container_in_order,
++        params={
++            "objects": ["red_block", "yellow_block"],
++            "container": "grey_bin",
++            "require_gripper_detached": True,
++            "strict": True,
++        },
++    )
++
++
++@dataclass
++class Suite4RedBlockThenYellowBlockTask(Task):
++    contact_object_list = ["table", "rubiks_cube", "rubiks_cube_1", "rubiks_cube_2", "grey_bin", "lizard_figurine", "birdhouse", "yellow_block", "red_block", "green_block", "blue_block", "lizard_figurine_01"]
++    scene = import_scene("toys_cleanup.usda", contact_object_list)
++    terminations = Suite4RedBlockThenYellowBlockTerminations
++    events = Suite4RandomizeInitPose
++    instruction = {
++        "default": "Put the red block in the grey bin, then put the yellow block in the grey bin",
++        "vague": "Put the red block away first, then the yellow block",
++        "specific": "First pick up the red block and place it inside the grey bin. After that, pick up the yellow block and place it inside the grey bin as well",
++    }
++    episode_length_s: int = 60
++    attributes = ["conjunction"]
++    subtasks = [
++        pick_and_place(
++            object=["red_block"],
++            container="grey_bin",
++            logical="all",
++            score=1.0,
++        ),
++        pick_and_place(
++            object=["yellow_block"],
++            container="grey_bin",
++            logical="all",
++            score=1.0,
++        ),
++    ]
+diff --git a/robolab/tasks/benchmark/suite4_yellow_block_in_bin.py b/robolab/tasks/benchmark/suite4_yellow_block_in_bin.py
+new file mode 100644
+index 0000000..a079854
+--- /dev/null
++++ b/robolab/tasks/benchmark/suite4_yellow_block_in_bin.py
+@@ -0,0 +1,67 @@
++# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++# SPDX-License-Identifier: Apache-2.0
++"""Suite 4: put the yellow block in the grey bin."""
++
++from dataclasses import dataclass
++
++import isaaclab.envs.mdp as mdp
++from isaaclab.managers import EventTermCfg as EventTerm
++from isaaclab.managers import TerminationTermCfg as DoneTerm
++from isaaclab.utils import configclass
++
++from robolab.core.events.reset_pose import reset_pose_uniform
++from robolab.core.scenes.utils import import_scene
++from robolab.core.task.conditionals import object_in_container, pick_and_place
++from robolab.core.task.task import Task
++
++
++@configclass
++class Suite4RandomizeInitPose:
++    randomize_init_pose = EventTerm(
++        func=reset_pose_uniform,
++        mode="reset",
++        params={
++            "pose_range": {"x": (-0.1, 0.1), "y": (-0.1, 0.1), "z": (0.0, 0.0)},
++            "velocity_range": {},
++            "asset_cfg": ["red_block", "yellow_block"],
++            "reset_to_default_otherwise": True,
++            "use_collision_check": True,
++        },
++    )
++
++
++@configclass
++class Suite4YellowBlockInBinTerminations:
++    time_out = DoneTerm(func=mdp.time_out, time_out=True)
++    success = DoneTerm(
++        func=object_in_container,
++        params={
++            "object": "yellow_block",
++            "container": "grey_bin",
++            "gripper_name": "gripper",
++            "require_gripper_detached": True,
++        },
++    )
++
++
++@dataclass
++class Suite4YellowBlockInBinTask(Task):
++    contact_object_list = ["table", "rubiks_cube", "rubiks_cube_1", "rubiks_cube_2", "grey_bin", "lizard_figurine", "birdhouse", "yellow_block", "red_block", "green_block", "blue_block", "lizard_figurine_01"]
++    scene = import_scene("toys_cleanup.usda", contact_object_list)
++    terminations = Suite4YellowBlockInBinTerminations
++    events = Suite4RandomizeInitPose
++    instruction = {
++        "default": "Put the yellow block in the grey bin",
++        "vague": "Put the yellow block away",
++        "specific": "Pick up the yellow block and place it inside the grey bin",
++    }
++    episode_length_s: int = 30
++    attributes = ["semantics"]
++    subtasks = [
++        pick_and_place(
++            object=["yellow_block"],
++            container="grey_bin",
++            logical="all",
++            score=1.0,
++        ),
++    ]
+diff --git a/robolab/tasks/benchmark/suite4_yellow_block_then_red_block.py b/robolab/tasks/benchmark/suite4_yellow_block_then_red_block.py
+new file mode 100644
+index 0000000..0ad225f
+--- /dev/null
++++ b/robolab/tasks/benchmark/suite4_yellow_block_then_red_block.py
+@@ -0,0 +1,76 @@
++# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
++# SPDX-License-Identifier: Apache-2.0
++"""Suite 4: put the yellow block in the grey bin, then put the red block in the grey bin."""
++
++from dataclasses import dataclass
++
++import isaaclab.envs.mdp as mdp
++from isaaclab.managers import EventTermCfg as EventTerm
++from isaaclab.managers import TerminationTermCfg as DoneTerm
++from isaaclab.utils import configclass
++
++from robolab.core.events.reset_pose import reset_pose_uniform
++from robolab.core.scenes.utils import import_scene
++from robolab.core.task.conditionals import (
++    objects_placed_in_container_in_order,
++    pick_and_place,
++)
++from robolab.core.task.task import Task
++
++
++@configclass
++class Suite4RandomizeInitPose:
++    randomize_init_pose = EventTerm(
++        func=reset_pose_uniform,
++        mode="reset",
++        params={
++            "pose_range": {"x": (-0.1, 0.1), "y": (-0.1, 0.1), "z": (0.0, 0.0)},
++            "velocity_range": {},
++            "asset_cfg": ["red_block", "yellow_block"],
++            "reset_to_default_otherwise": True,
++            "use_collision_check": True,
++        },
++    )
++
++
++@configclass
++class Suite4YellowBlockThenRedBlockTerminations:
++    time_out = DoneTerm(func=mdp.time_out, time_out=True)
++    success = DoneTerm(
++        func=objects_placed_in_container_in_order,
++        params={
++            "objects": ["yellow_block", "red_block"],
++            "container": "grey_bin",
++            "require_gripper_detached": True,
++            "strict": True,
++        },
++    )
++
++
++@dataclass
++class Suite4YellowBlockThenRedBlockTask(Task):
++    contact_object_list = ["table", "rubiks_cube", "rubiks_cube_1", "rubiks_cube_2", "grey_bin", "lizard_figurine", "birdhouse", "yellow_block", "red_block", "green_block", "blue_block", "lizard_figurine_01"]
++    scene = import_scene("toys_cleanup.usda", contact_object_list)
++    terminations = Suite4YellowBlockThenRedBlockTerminations
++    events = Suite4RandomizeInitPose
++    instruction = {
++        "default": "Put the yellow block in the grey bin, then put the red block in the grey bin",
++        "vague": "Put the yellow block away first, then the red block",
++        "specific": "First pick up the yellow block and place it inside the grey bin. After that, pick up the red block and place it inside the grey bin as well",
++    }
++    episode_length_s: int = 60
++    attributes = ["conjunction"]
++    subtasks = [
++        pick_and_place(
++            object=["yellow_block"],
++            container="grey_bin",
++            logical="all",
++            score=1.0,
++        ),
++        pick_and_place(
++            object=["red_block"],
++            container="grey_bin",
++            logical="all",
++            score=1.0,
++        ),
++    ]
+diff --git a/robolab/variations/camera.py b/robolab/variations/camera.py
+index 1d45648..1e3c6bd 100644
+--- a/robolab/variations/camera.py
++++ b/robolab/variations/camera.py
+@@ -1,6 +1,8 @@
+ # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ # SPDX-License-Identifier: Apache-2.0
+ 
++import os
++
+ import isaaclab.sim as sim_utils
+ from isaaclab.sensors import TiledCameraCfg
+ from isaaclab.utils import configclass
+@@ -15,8 +17,8 @@ class OverShoulderLeftCameraCfg:
+     """
+     over_shoulder_left_camera = TiledCameraCfg(
+         prim_path="{ENV_REGEX_NS}/over_shoulder_left_camera",
+-        height=720,
+-        width=1280,
++        height=int(os.environ.get("ROBOLAB_CAM_H", "720")),
++        width=int(os.environ.get("ROBOLAB_CAM_W", "1280")),
+         data_types=["rgb"],
+         spawn=sim_utils.PinholeCameraCfg(
+             focal_length=2.1,
+@@ -45,8 +47,8 @@ class OverShoulderRightCameraCfg:
+     """
+     over_shoulder_right_camera = TiledCameraCfg(
+         prim_path="{ENV_REGEX_NS}/over_shoulder_right_camera",
+-        height=720,
+-        width=1280,
++        height=int(os.environ.get("ROBOLAB_CAM_H", "720")),
++        width=int(os.environ.get("ROBOLAB_CAM_W", "1280")),
+         data_types=["rgb"],
+         spawn=sim_utils.PinholeCameraCfg(
+             focal_length=2.1,
+@@ -71,8 +73,8 @@ class HeadCameraCfg:
+     """
+     head_camera = TiledCameraCfg(
+         prim_path="{ENV_REGEX_NS}/head_camera",
+-        height=720,
+-        width=1280,
++        height=int(os.environ.get("ROBOLAB_CAM_H", "720")),
++        width=int(os.environ.get("ROBOLAB_CAM_W", "1280")),
+         data_types=["rgb"],
+         spawn=sim_utils.PinholeCameraCfg(
+             focal_length=2.1,
+@@ -94,8 +96,8 @@ class HeadCameraCfg:
+ class EgocentricWideAngleCameraCfg:
+     egocentric_wide_angle_camera = TiledCameraCfg(
+         prim_path="{ENV_REGEX_NS}/egocentric_wide_angle_camera",
+-        height=720,
+-        width=1280,
++        height=int(os.environ.get("ROBOLAB_CAM_H", "720")),
++        width=int(os.environ.get("ROBOLAB_CAM_W", "1280")),
+         data_types=["rgb"],
+         spawn=sim_utils.PinholeCameraCfg(
+             focal_length=2.1,
+@@ -117,8 +119,8 @@ class EgocentricWideAngleCameraCfg:
+ class EgocentricMirroredWideAngleHighCameraCfg:
+    egocentric_mirrored_wide_angle_high_camera = TiledCameraCfg(
+         prim_path="{ENV_REGEX_NS}/egocentric_mirrored_wide_angle_high_camera",
+-        height=720,
+-        width=1280,
++        height=int(os.environ.get("ROBOLAB_CAM_H", "720")),
++        width=int(os.environ.get("ROBOLAB_CAM_W", "1280")),
+         data_types=["rgb"],
+         spawn=sim_utils.PinholeCameraCfg(
+             focal_length=2.1,
+@@ -135,8 +137,8 @@ class EgocentricMirroredWideAngleHighCameraCfg:
+ class EgocentricMirroredWideAngleCameraCfg:
+    egocentric_mirrored_wide_angle_camera = TiledCameraCfg(
+         prim_path="{ENV_REGEX_NS}/egocentric_mirrored_wide_angle_camera",
+-        height=720,
+-        width=1280,
++        height=int(os.environ.get("ROBOLAB_CAM_H", "720")),
++        width=int(os.environ.get("ROBOLAB_CAM_W", "1280")),
+         data_types=["rgb"],
+         spawn=sim_utils.PinholeCameraCfg(
+             focal_length=2.1,

@@ -1,0 +1,164 @@
+# Settings of ATLAS on one RoboLab suite: 4 GPUs, 8 environment instances (2 per GPU),
+# instance i runs task i % 4 of the suite with 16 parallel environments.
+defaults:
+  - model/pi0_5@actor.model
+  - hybrid_engines/fsdp@actor.fsdp_config
+  - weight_syncer/patch_syncer@weight_syncer
+  - _self_
+
+atlas:
+  suite: ???
+  run_dir: ???
+  gpus: all                # GPU ids for all components, e.g. 0-3
+  tasks: null              # task indices the instances cycle through (null: all four)
+  phi_head: ???            # .npz written by atlas.phi.fit
+  shaping:
+    weight: 0.2            # lambda_prog of Eq. (3)
+    episodic: False        # True: at episode ends use the potential of the episode's last
+                           # observation (1 after success), and shape the last chunk of the
+                           # rollout window with the observation that follows it
+  task_baseline: True      # center advantages per task, one global scale
+  min_group_size: 50       # smaller tasks use the pooled mean
+  group_weight:
+    enabled: True
+    floor: 50
+    cap: 10
+  distill:
+    weight: 0.5            # lambda_distill of Eq. (5)
+    layer: 6
+    max_samples: 16        # composite rows per micro batch
+    align: position        # tokens compared: position, subtask or mean (atlas/rl/distill.py)
+    mask_padding: False    # position: average over positions valid in both prompts only
+
+cluster:
+  num_nodes: 1
+  component_placement:
+    actor,env,rollout: ${atlas.gpus}
+
+runner:
+  task_type: embodied
+  logger:
+    log_path: ${atlas.run_dir}
+    project_name: atlas
+    experiment_name: ${atlas.suite}
+    logger_backends: [tensorboard]
+  max_epochs: 10
+  max_steps: -1
+  only_eval: False
+  val_check_interval: -1
+  save_interval: 1
+  resume_dir: null
+  ckpt_path: null
+
+algorithm:
+  adv_type: gae
+  loss_type: actor_critic
+  normalize_advantages: False   # replaced by atlas.task_baseline
+  group_size: 1
+  reward_coef: 1.0
+  reward_type: chunk_level
+  logprob_type: chunk_level
+  entropy_type: token_level
+  entropy_bonus: 0
+  kl_beta: 0.0
+  update_epoch: 4
+  clip_ratio_high: 0.2
+  clip_ratio_low: 0.2
+  value_clip: 0.2
+  huber_delta: 10.0
+  gamma: 0.99
+  gae_lambda: 0.95
+  filter_rewards: False
+
+env:
+  group_name: EnvGroup
+  train:
+    env_type: robolab
+    env_class: atlas.envs.robolab.RoboLabEnv
+    total_num_envs: 128
+    auto_reset: True
+    ignore_terminations: False
+    use_rel_reward: False
+    reward_coef: 1.0
+    use_fixed_reset_state_ids: False
+    max_episode_steps: 900
+    max_steps_per_rollout_epoch: 450
+    rollout_epoch: 1
+    seed: 0
+    group_size: 1
+    video_cfg:
+      save_video: False
+      info_on_video: False
+      fps: 15
+      video_base_dir: ${atlas.run_dir}/video
+    init_params:
+      suite: ${atlas.suite}
+      id: null
+      num_envs: null
+      task_description: null
+      tasks: ${atlas.tasks}
+      layout_seed: 7
+      layout_seed_per_instance: True
+      cam_h: 360
+      cam_w: 640
+      rendering_type: balanced
+      render_interval: 60
+
+actor:
+  group_name: ActorGroup
+  training_backend: fsdp
+  micro_batch_size: 120
+  global_batch_size: 1920
+  seed: 42
+  enable_offload: False
+  model:
+    model_path: ???
+    num_action_chunks: 15
+    action_dim: 8
+    is_lora: True
+    lora_rank: 32
+    num_steps: 10
+    add_value_head: True
+    openpi:
+      config_name: pi05_robolab_rl
+      train_expert_only: False
+      value_after_vlm: True
+      freeze_vision: True
+      param_precision: float32
+      sde_step_limit: 3
+      train_joint_forward: True
+  fsdp_config:
+    sharding_strategy: no_shard
+    use_orig_params: True
+  optim:
+    lr: 1.0e-4
+    value_lr: 1.0e-4
+    adam_beta1: 0.9
+    adam_beta2: 0.95
+    adam_eps: 1.0e-08
+    weight_decay: 0.01
+    clip_grad: 1.0
+    critic_warmup_steps: 16
+    total_training_steps: 200
+    min_lr_rate: 0.1
+    lr_scheduler: cosine
+
+rollout:
+  group_name: RolloutGroup
+  generation_backend: huggingface
+  recompute_logprobs: False
+  enable_offload: False
+  pipeline_stage_num: 2
+  model:
+    model_path: ${actor.model.model_path}
+    precision: null
+
+weight_syncer:
+  patch:
+    snapshot_device: cuda
+
+reward:
+  use_reward_model: False
+
+critic:
+  use_critic_model: False

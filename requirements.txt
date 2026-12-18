@@ -1,0 +1,30 @@
+# Added to RoboLab's environment (IsaacSim 5.1) for training; versions of our runs.
+ray[default]==2.57.0
+transformers==4.53.2
+peft==0.17.1
+hydra-core==1.4.0.dev6
+omegaconf==2.4.0.dev13
+accelerate==1.14.0
+# openpi (installed without dependencies) and what it imports
+jax[cpu]==0.5.3
+flax==0.10.2
+orbax-checkpoint==0.11.13
+augmax==0.4.1
+beartype==0.22.9
+chex==0.1.90
+dm-tree==0.1.10
+equinox==0.13.8
+jaxtyping==0.2.36
+ml_collections==1.1.0
+numpydantic==1.8.1
+sentencepiece==0.2.2
+tqdm-loggable==0.4.1
+treescope==0.1.10
+tyro==0.9.17
+# imported by openpi's checkpoint module, with lerobot (installed without dependencies)
+datasets==3.6.0
+pyarrow==25.0.0
+huggingface_hub==0.36.2
+jsonlines==4.0.0
+draccus==0.11.6
+av==18.1.1
